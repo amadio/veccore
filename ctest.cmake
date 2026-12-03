@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.16...3.30)
+cmake_minimum_required(VERSION 3.18...4.1 FATAL_ERROR)
 
 set(ENV{LANG} "C")
 set(ENV{LC_ALL} "C")
@@ -51,6 +51,9 @@ if(ERROR)
   message(FATAL_ERROR "Cannot detect system information")
 endif()
 
+string(REGEX REPLACE ".+CMAKE_CXX_COMPILER \"([^\"]+)\".*$" "\\1"
+  COMPILER "${CMAKE_SYSTEM_INFORMATION}")
+
 string(REGEX REPLACE ".+CMAKE_CXX_COMPILER_ID \"([-0-9A-Za-z ]+)\".*$" "\\1"
   COMPILER_ID "${CMAKE_SYSTEM_INFORMATION}")
 string(REPLACE "GNU" "GCC" COMPILER_ID "${COMPILER_ID}")
@@ -91,6 +94,7 @@ if(COVERAGE)
   if(NOT CTEST_COVERAGE_COMMAND)
     message(FATAL_ERROR "Could not find gcov command")
   endif()
+  set(CTEST_COVERAGE_EXTRA_FLAGS "--hash-filenames")
   set(COVERAGE_FLAGS "--coverage -fprofile-update=atomic -DENABLE_COVERAGE")
   list(PREPEND CMAKE_C_FLAGS "${COVERAGE_FLAGS}")
   list(PREPEND CMAKE_CXX_FLAGS "${COVERAGE_FLAGS}")
@@ -105,30 +109,136 @@ if(MEMCHECK)
   endif()
 endif()
 
+if(NOT DEFINED CTEST_SOURCE_DIRECTORY)
+  set(CTEST_SOURCE_DIRECTORY "${CMAKE_CURRENT_LIST_DIR}")
+endif()
+
+if(NOT DEFINED CTEST_BINARY_DIRECTORY)
+  get_filename_component(CTEST_BINARY_DIRECTORY "build" REALPATH)
+endif()
+
 if(SANITIZE)
   list(PREPEND CMAKE_C_FLAGS -fsanitize=${SANITIZE})
   list(PREPEND CMAKE_CXX_FLAGS -fsanitize=${SANITIZE})
   set(ENV{LD_LIBRARY_PATH} ${CTEST_BINARY_DIRECTORY}/lib)
 
-  if(SANITIZE STREQUAL "address")
-    set(CTEST_MEMORYCHECK_TYPE "AddressSanitizer")
-    set(ENV{ASAN_OPTIONS} "detect_leaks=0,detect_odr_violation=0")
-    set(CTEST_MEMORYCHECK_SANITIZER_OPTIONS "$ENV{ASAN_OPTIONS}")
-  elseif(SANITIZE STREQUAL "leak")
-    set(CTEST_MEMORYCHECK_TYPE "LeakSanitizer")
-  elseif(SANITIZE STREQUAL "memory")
-    set(CTEST_MEMORYCHECK_TYPE "MemorySanitizer")
-  elseif(SANITIZE STREQUAL "thread")
-    set(CTEST_MEMORYCHECK_TYPE "ThreadSanitizer")
-  elseif(SANITIZE STREQUAL "undefined")
-    set(CTEST_MEMORYCHECK_TYPE "UndefinedBehaviorSanitizer")
+  if(NOT CMAKE_CXX_FLAGS MATCHES "-fno-omit-frame-pointer")
+    list(APPEND CMAKE_C_FLAGS -fno-omit-frame-pointer)
+    list(APPEND CMAKE_CXX_FLAGS -fno-omit-frame-pointer)
   endif()
 
-  if(DEFINED CTEST_MEMORYCHECK_TYPE)
+  list(APPEND CMAKE_C_FLAGS -fno-optimize-sibling-calls)
+  list(APPEND CMAKE_CXX_FLAGS -fno-optimize-sibling-calls)
+
+  if(SANITIZE STREQUAL "address")
+    set(CTEST_MEMORYCHECK_TYPE "AddressSanitizer")
+    set(OPTIONS detect_leaks=0 detect_odr_violation=1 verify_asan_link_order=0)
+    set(RUNTIME asan)
+  elseif(SANITIZE STREQUAL "leak")
+    set(CTEST_MEMORYCHECK_TYPE "LeakSanitizer")
+    set(RUNTIME lsan)
+  elseif(SANITIZE STREQUAL "memory")
+    set(CTEST_MEMORYCHECK_TYPE "MemorySanitizer")
+    set(RUNTIME msan)
+    # MemorySanitizer needs all the code of a process to be instrumented, and
+    # it has no shared runtime, thus Python cannot load the bindings
+    list(APPEND CMAKE_ARGS -DENABLE_PYTHON=OFF)
+  elseif(SANITIZE STREQUAL "thread")
+    set(CTEST_MEMORYCHECK_TYPE "ThreadSanitizer")
+    set(RUNTIME tsan)
+  elseif(SANITIZE STREQUAL "undefined")
+    set(CTEST_MEMORYCHECK_TYPE "UndefinedBehaviorSanitizer")
+    list(APPEND CMAKE_CXX_FLAGS -fno-sanitize=vptr)
+    set(OPTIONS print_stacktrace=1 halt_on_error=1)
+    set(RUNTIME ubsan)
+  elseif(SANITIZE MATCHES "address")
+    # A list of sanitizers, such as address,undefined
+    set(RUNTIME asan)
+  elseif(SANITIZE MATCHES "thread")
+    set(RUNTIME tsan)
+  else()
+    # A check of the undefined behavior sanitizer, such as bounds
+    set(OPTIONS print_stacktrace=1 halt_on_error=1)
+    set(RUNTIME ubsan)
+  endif()
+
+  if(SANITIZE MATCHES "^(address|leak|memory|thread|undefined)$")
     string(APPEND CTEST_BUILD_NAME " [${CTEST_MEMORYCHECK_TYPE}]")
   else()
     string(APPEND CTEST_BUILD_NAME " [-fsanitize=${SANITIZE}]")
   endif()
+
+  if(EXISTS "${CTEST_SOURCE_DIRECTORY}/.ctest/${RUNTIME}.supp")
+    list(APPEND OPTIONS suppressions=${CTEST_SOURCE_DIRECTORY}/.ctest/${RUNTIME}.supp)
+  endif()
+
+  # If available, use the leak suppressions also when running the address sanitizer
+  if(SANITIZE STREQUAL "address" AND EXISTS "${CTEST_SOURCE_DIRECTORY}/.ctest/lsan.supp")
+    set(ENV{LSAN_OPTIONS} "suppressions=${CTEST_SOURCE_DIRECTORY}/.ctest/lsan.supp")
+  endif()
+
+  if(RUNTIME MATCHES "^(asan|tsan|ubsan)$" OR
+     (RUNTIME STREQUAL "lsan" AND NOT COMPILER_ID MATCHES "Clang"))
+    if(CMAKE_HOST_APPLE)
+      execute_process(COMMAND ${COMPILER} -print-file-name=libclang_rt.${RUNTIME}_osx_dynamic.dylib
+        OUTPUT_VARIABLE FILE OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+    elseif(COMPILER_ID MATCHES "Clang")
+      # The runtime is next to the builtins library, with the same suffix
+      execute_process(COMMAND ${COMPILER} -print-libgcc-file-name -rtlib=compiler-rt
+        OUTPUT_VARIABLE FILE OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+      string(REPLACE ubsan ubsan_standalone LIBRARY ${RUNTIME})
+      string(REGEX REPLACE "builtins([^/]*)\\.a$" "${LIBRARY}\\1.so" FILE "${FILE}")
+    else()
+      execute_process(COMMAND ${COMPILER} -print-file-name=lib${RUNTIME}.so
+        OUTPUT_VARIABLE FILE OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+    endif()
+
+    if(IS_ABSOLUTE "${FILE}" AND EXISTS "${FILE}")
+      get_filename_component(SANITIZER_RUNTIME "${FILE}" REALPATH)
+      message("Sanitizer runtime: ${SANITIZER_RUNTIME}")
+      if(CMAKE_HOST_APPLE)
+        # The programs of Apple Clang link the shared runtime. The python3 of
+        # Homebrew starts Python.app, and the runtime removes itself from
+        # DYLD_INSERT_LIBRARIES unless strip_env=0.
+        list(APPEND OPTIONS strip_env=0)
+        list(APPEND TEST_LAUNCHER
+          ${CMAKE_COMMAND} -E env DYLD_INSERT_LIBRARIES=${SANITIZER_RUNTIME})
+      else()
+        list(APPEND TEST_LAUNCHER ${CMAKE_COMMAND} -E env LD_PRELOAD=${SANITIZER_RUNTIME})
+      endif()
+      # Clang links a static runtime into programs, thus link all with the
+      # shared runtime, which the preload then does not load a second time
+      if(COMPILER_ID MATCHES "Clang" AND NOT CMAKE_HOST_APPLE)
+        get_filename_component(RUNTIME_DIR "${SANITIZER_RUNTIME}" DIRECTORY)
+        foreach(TYPE EXE MODULE SHARED)
+          list(PREPEND CMAKE_ARGS
+            "-DCMAKE_${TYPE}_LINKER_FLAGS=-shared-libsan -Wl,-rpath,${RUNTIME_DIR}")
+        endforeach()
+      endif()
+    else()
+      message(WARNING "Could not find the shared runtime of the sanitizer "
+                      "(${FILE}). The Python tests may fail.")
+    endif()
+  endif()
+
+  if(OPTIONS)
+    string(JOIN "," OPTIONS ${OPTIONS})
+    string(TOUPPER ${RUNTIME}_OPTIONS OPTIONS_VARIABLE)
+    set(ENV{${OPTIONS_VARIABLE}} "${OPTIONS}")
+    set(CTEST_MEMORYCHECK_SANITIZER_OPTIONS "${OPTIONS}")
+  endif()
+
+  set(IGNORELIST ${CTEST_SOURCE_DIRECTORY}/.ctest/ignorelist.txt)
+
+  if(COMPILER_ID MATCHES "Clang" AND EXISTS "${IGNORELIST}")
+    list(APPEND CMAKE_C_FLAGS -fsanitize-ignorelist=${IGNORELIST})
+    list(APPEND CMAKE_CXX_FLAGS -fsanitize-ignorelist=${IGNORELIST})
+  endif()
+
+  # Discover the tests just before they run, instead of during the build.
+  # This matters with a sanitizer, since the build otherwise fails on
+  # whatever the sanitizer finds while trying to discover the tests.
+  list(PREPEND CMAKE_ARGS -DCMAKE_GTEST_DISCOVER_TESTS_DISCOVERY_MODE=PRE_TEST)
 endif()
 
 if(STATIC_ANALYSIS)
@@ -143,10 +253,21 @@ string(JOIN " " CMAKE_CXX_FLAGS ${CMAKE_CXX_FLAGS})
 list(PREPEND CMAKE_ARGS -DCMAKE_C_FLAGS=${CMAKE_C_FLAGS})
 list(PREPEND CMAKE_ARGS -DCMAKE_CXX_FLAGS=${CMAKE_CXX_FLAGS})
 
+set(CMAKE_ARGS $ENV{CMAKE_ARGS} ${CMAKE_ARGS})
+
+# CMake gives the launcher to the tests of its programs. Escape the semicolons
+# of the list, else ctest_configure() splits it, after the expansion of
+# CMAKE_ARGS above, which removes the escapes.
+if(TEST_LAUNCHER)
+  string(REPLACE ";" "\\;" TEST_LAUNCHER "${TEST_LAUNCHER}")
+  list(PREPEND CMAKE_ARGS "-DCMAKE_TEST_LAUNCHER=${TEST_LAUNCHER}")
+endif()
+
 if(DEFINED ENV{GITHUB_ACTIONS})
   set(CTEST_SITE "GitHub Actions ($ENV{GITHUB_REPOSITORY_OWNER})")
 
   if("$ENV{GITHUB_REPOSITORY_OWNER}" STREQUAL "root-project")
+    set(CDASH TRUE)
     set(MODEL "Continuous")
   endif()
 
@@ -154,8 +275,8 @@ if(DEFINED ENV{GITHUB_ACTIONS})
     set(GROUP "Pull Requests")
     set(ENV{BASE_REF} $ENV{GITHUB_SHA}^1)
     set(ENV{HEAD_REF} $ENV{GITHUB_SHA}^2)
-    string(REGEX REPLACE "/merge" "" PR_NUMBER "$ENV{GITHUB_REF_NAME}")
-    string(PREPEND CTEST_BUILD_NAME "#${PR_NUMBER} ($ENV{GITHUB_ACTOR}) ")
+    string(REGEX REPLACE "/merge" "" CTEST_CHANGE_ID "$ENV{GITHUB_REF_NAME}")
+    string(APPEND CTEST_BUILD_NAME " ($ENV{GITHUB_ACTOR}) #${CTEST_CHANGE_ID}")
   else()
     set(ENV{HEAD_REF} $ENV{GITHUB_SHA})
     string(APPEND CTEST_BUILD_NAME " ($ENV{GITHUB_REF_NAME})")
@@ -229,7 +350,7 @@ endif()
 
 if(EXISTS "${CTEST_GIT_COMMAND}" AND DEFINED ENV{HEAD_REF} AND NOT DEFINED ENV{BASE_REF})
   set(CTEST_CHECKOUT_COMMAND
-    "\"${CTEST_GIT_COMMAND}\" --git-dir \"${CTEST_SOURCE_DIRECTORY}/.git\" checkout -f $ENV{HEAD_REF}")
+    "${CTEST_GIT_COMMAND} --git-dir ${CTEST_SOURCE_DIRECTORY}/.git checkout -f $ENV{HEAD_REF}")
 endif()
 
 section("Setup")
@@ -257,7 +378,7 @@ endsection()
 section("Configure")
 foreach(FILENAME ${OS_NAME}${OS_VERSION}.cmake ${OS_NAME}.cmake config.cmake)
   if(EXISTS "${CTEST_SOURCE_DIRECTORY}/.ctest/${FILENAME}")
-    message(STATUS "Using CMake cache file ${FILENAME}")
+    message("Using CMake cache file ${FILENAME}")
     list(PREPEND CMAKE_ARGS -C ${CTEST_SOURCE_DIRECTORY}/.ctest/${FILENAME})
     list(APPEND CTEST_NOTES_FILES ${CTEST_SOURCE_DIRECTORY}/.ctest/${FILENAME})
     break()
@@ -286,16 +407,20 @@ else()
   if(NOT DEFINED CTEST_MEMORYCHECK_TYPE)
     section("Test")
     ctest_test(RETURN_VALUE TEST_RESULT
+      CAPTURE_CMAKE_ERROR TEST_ERROR
       PARALLEL_LEVEL $ENV{CTEST_PARALLEL_LEVEL})
     endsection()
   else()
     section("${CTEST_MEMORYCHECK_TYPE}")
     ctest_memcheck(RETURN_VALUE TEST_RESULT
+      CAPTURE_CMAKE_ERROR TEST_ERROR
       PARALLEL_LEVEL $ENV{CTEST_PARALLEL_LEVEL})
     endsection()
   endif()
 
-  if(NOT ${TEST_RESULT} EQUAL 0)
+  if(TEST_ERROR EQUAL -1)
+    message(SEND_ERROR "Tests could not run")
+  elseif(NOT ${TEST_RESULT} EQUAL 0)
     message(SEND_ERROR "Tests failed")
   endif()
 
@@ -307,9 +432,11 @@ else()
         ${GCOVR} --gcov-executable ${CTEST_COVERAGE_COMMAND}
           -r ${CTEST_SOURCE_DIRECTORY} ${CTEST_BINARY_DIRECTORY}
           --gcov-ignore-parse-errors negative_hits.warn
-          --html-details ${CTEST_BINARY_DIRECTORY}/coverage/ ERROR_VARIABLE ERROR)
-      if(ERROR)
-        message(SEND_ERROR "Failed to generate coverage report:\n${ERROR}")
+          --exclude ${CTEST_SOURCE_DIRECTORY}/builtins/.*
+          --html-details ${CTEST_BINARY_DIRECTORY}/coverage/
+          RESULT_VARIABLE GCOVR_RESULT ERROR_VARIABLE GCOVR_ERROR)
+      if(NOT GCOVR_RESULT EQUAL 0)
+        message(SEND_ERROR "Failed to generate coverage report:\n${GCOVR_ERROR}")
       endif()
     endif()
     ctest_coverage()
@@ -325,9 +452,20 @@ else()
 endif()
 
 if(CDASH OR (DEFINED ENV{CDASH} AND "$ENV{CDASH}"))
-  ctest_submit(BUILD_ID BUILDID QUIET)
-  message("CDash URL: https://my.cdash.org/index.php?project=VecCore")
-  if(BUILDID)
-    message("Build result URL: https://my.cdash.org/builds/${BUILDID}")
+  ctest_submit(
+    BUILD_ID BUILDID
+    RETRY_COUNT 3
+    RETRY_DELAY 5
+    RETURN_VALUE SUBMIT_RESULT
+    CAPTURE_CMAKE_ERROR SUBMIT_ERROR
+    QUIET)
+
+  if(NOT SUBMIT_RESULT EQUAL 0 OR NOT SUBMIT_ERROR EQUAL 0)
+    message(WARNING "CDash submission failed")
+  else()
+    message("CDash URL: https://my.cdash.org/index.php?project=VecCore")
+    if(BUILDID)
+      message("Build result URL: https://my.cdash.org/builds/${BUILDID}")
+    endif()
   endif()
 endif()
