@@ -41,6 +41,8 @@ jobs:
     steps:
     - name: Clone repository
       uses: actions/checkout@v7
+      with:
+        fetch-depth: 0
 
     - name: Install dependencies
       run: |
@@ -66,6 +68,8 @@ jobs:
     steps:
     - name: Clone repository
       uses: actions/checkout@v7
+      with:
+        fetch-depth: 0
 
     - name: Install dependencies
       run: brew install gd google-benchmark googletest
@@ -85,6 +89,8 @@ jobs:
     steps:
     - name: Clone repository
       uses: actions/checkout@v7
+      with:
+        fetch-depth: 0
 
     - name: Build and Test with CTest
       run: ctest -VV -S ctest.cmake,${{matrix.target}}
