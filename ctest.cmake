@@ -276,8 +276,15 @@ endif()
 string(JOIN " " CMAKE_C_FLAGS ${CMAKE_C_FLAGS})
 string(JOIN " " CMAKE_CXX_FLAGS ${CMAKE_CXX_FLAGS})
 
-list(PREPEND CMAKE_ARGS -DCMAKE_C_FLAGS=${CMAKE_C_FLAGS})
-list(PREPEND CMAKE_ARGS -DCMAKE_CXX_FLAGS=${CMAKE_CXX_FLAGS})
+# An empty value also makes a cache entry, which replaces the default flags
+# of the compiler, such as /EHsc of MSVC, thus give only flags that are set
+if(CMAKE_C_FLAGS)
+  list(PREPEND CMAKE_ARGS -DCMAKE_C_FLAGS=${CMAKE_C_FLAGS})
+endif()
+
+if(CMAKE_CXX_FLAGS)
+  list(PREPEND CMAKE_ARGS -DCMAKE_CXX_FLAGS=${CMAKE_CXX_FLAGS})
+endif()
 
 if(DEFINED CTEST_SCRIPT_ARG)
   set(TARGET_ISA ${CTEST_SCRIPT_ARG})
