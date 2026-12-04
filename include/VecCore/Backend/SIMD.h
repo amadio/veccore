@@ -9,7 +9,10 @@
 
 #if VECCORE_CPLUSPLUS >= 202002L && defined(__has_include)
 #if __has_include(<experimental/simd>) && !defined(_LIBCPP_VERSION)
+// Clang cannot compile the AVX-512 code of libstdc++ <experimental/simd>
+#if !(defined(__clang__) && defined(__AVX512F__))
 #define VECCORE_ENABLE_STD_SIMD
+#endif
 #endif
 #endif
 
