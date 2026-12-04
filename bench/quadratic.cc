@@ -12,6 +12,10 @@ using namespace vecCore;
 static constexpr size_t kNruns = 10;
 static constexpr size_t kN = (1024 * 1024);
 
+// The benchmarks cast the arrays to vectors, thus the arrays need the alignment
+// of the largest vector type, which is 128 bytes for VcSimdArray<32>::Float_v
+static constexpr size_t kAlign = 128;
+
 #ifdef VECCORE_TIMER_CYCLES
 using time_unit = cycles;
 static const char *time_unit_name = "cycles";
@@ -247,6 +251,9 @@ void TestQuadSolve(const float *__restrict__ a, const float *__restrict__ b, con
   using Float_v = typename Backend::Float_v;
   using Int32_v = typename Backend::Int32_v;
 
+  static_assert(alignof(Float_v) <= kAlign && alignof(Int32_v) <= kAlign,
+                "the alignment of the arrays is too small for the vector types");
+
   Timer<time_unit> timer;
   unsigned long long t[kNruns], mean = 0;
   for (size_t n = 0; n < kNruns; n++) {
@@ -277,12 +284,12 @@ void TestQuadSolve(const float *__restrict__ a, const float *__restrict__ b, con
 
 int main()
 {
-  float *a   = (float *)AlignedAlloc(VECCORE_SIMD_ALIGN, kN * sizeof(float));
-  float *b   = (float *)AlignedAlloc(VECCORE_SIMD_ALIGN, kN * sizeof(float));
-  float *c   = (float *)AlignedAlloc(VECCORE_SIMD_ALIGN, kN * sizeof(float));
-  float *x1  = (float *)AlignedAlloc(VECCORE_SIMD_ALIGN, kN * sizeof(float));
-  float *x2  = (float *)AlignedAlloc(VECCORE_SIMD_ALIGN, kN * sizeof(float));
-  int *roots = (int *)AlignedAlloc(VECCORE_SIMD_ALIGN, kN * sizeof(int));
+  float *a   = (float *)AlignedAlloc(kAlign, kN * sizeof(float));
+  float *b   = (float *)AlignedAlloc(kAlign, kN * sizeof(float));
+  float *c   = (float *)AlignedAlloc(kAlign, kN * sizeof(float));
+  float *x1  = (float *)AlignedAlloc(kAlign, kN * sizeof(float));
+  float *x2  = (float *)AlignedAlloc(kAlign, kN * sizeof(float));
+  int *roots = (int *)AlignedAlloc(kAlign, kN * sizeof(int));
 
   srand((unsigned)time(NULL));
 
