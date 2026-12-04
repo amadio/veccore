@@ -13,6 +13,10 @@ using namespace vecCore;
 constexpr auto kNruns = 1;
 constexpr auto kN = 1024;
 
+// The benchmarks cast the arrays to vectors, thus the arrays need the alignment
+// of the largest vector type, which is 128 bytes for VcSimdArray<32>::Float_v
+constexpr auto kAlign = 128;
+
 #ifdef VECCORE_TIMER_CYCLES
 using time_unit = cycles;
 constexpr auto time_unit_name = "cycles";
@@ -185,6 +189,8 @@ void TestNBodySIMD(float* __restrict__ posx, float* __restrict__ posy, float* __
                    float* __restrict__ velx, float* __restrict__ vely, float* __restrict__ velz,
                    float* __restrict__ mass, size_t kN, const char* name)
 {
+    static_assert(alignof(Vec) <= kAlign, "the alignment of the arrays is too small for the vector type");
+
     Timer<time_unit> timer;
     unsigned long long t[kNruns];
     for (size_t n = 0; n < kNruns; n++) {
@@ -222,7 +228,7 @@ int main()
 {
     auto alloc = [] {
         return std::unique_ptr<float[], decltype(&AlignedFree)>{
-            static_cast<float*>(AlignedAlloc(VECCORE_SIMD_ALIGN, kN * sizeof(float))), &AlignedFree
+            static_cast<float*>(AlignedAlloc(kAlign, kN * sizeof(float))), &AlignedFree
         };
     };
     auto posx = alloc();
