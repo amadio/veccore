@@ -44,8 +44,23 @@ if(NOT DEFINED CTEST_CONFIGURATION_TYPE)
   endif()
 endif()
 
+if(NOT DEFINED CTEST_SOURCE_DIRECTORY)
+  set(CTEST_SOURCE_DIRECTORY "${CMAKE_CURRENT_LIST_DIR}")
+endif()
+
+if(NOT DEFINED CTEST_BINARY_DIRECTORY)
+  get_filename_component(CTEST_BINARY_DIRECTORY "build" REALPATH)
+endif()
+
+# The command cmake --system-information writes temporary files to the
+# current directory. Use a directory in the build directory, thus two scripts
+# with different build directories can run at the same time.
+set(SYSTEM_INFORMATION_DIR "${CTEST_BINARY_DIRECTORY}/system-information")
+file(MAKE_DIRECTORY "${SYSTEM_INFORMATION_DIR}")
 execute_process(COMMAND ${CMAKE_COMMAND} --system-information
+  WORKING_DIRECTORY "${SYSTEM_INFORMATION_DIR}"
   OUTPUT_VARIABLE CMAKE_SYSTEM_INFORMATION ERROR_VARIABLE ERROR)
+file(REMOVE_RECURSE "${SYSTEM_INFORMATION_DIR}")
 
 if(ERROR)
   message(FATAL_ERROR "Cannot detect system information")
@@ -107,14 +122,6 @@ if(MEMCHECK)
   if(NOT CTEST_MEMORYCHECK_COMMAND)
     message(FATAL_ERROR "Could not find valgrind")
   endif()
-endif()
-
-if(NOT DEFINED CTEST_SOURCE_DIRECTORY)
-  set(CTEST_SOURCE_DIRECTORY "${CMAKE_CURRENT_LIST_DIR}")
-endif()
-
-if(NOT DEFINED CTEST_BINARY_DIRECTORY)
-  get_filename_component(CTEST_BINARY_DIRECTORY "build" REALPATH)
 endif()
 
 if(SANITIZE)
@@ -322,7 +329,7 @@ endif()
 
 string(APPEND CTEST_BUILD_NAME " ${TARGET_ISA}")
 
-if(IS_DIRECTORY "${CTEST_BINARY_DIRECTORY}")
+if(EXISTS "${CTEST_BINARY_DIRECTORY}/CMakeCache.txt")
   ctest_empty_binary_directory("${CTEST_BINARY_DIRECTORY}")
 endif()
 
