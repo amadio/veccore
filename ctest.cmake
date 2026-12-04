@@ -423,6 +423,7 @@ else()
         ${GCOVR} --gcov-executable ${CTEST_COVERAGE_COMMAND}
           -r ${CTEST_SOURCE_DIRECTORY} ${CTEST_BINARY_DIRECTORY}
           --gcov-ignore-parse-errors negative_hits.warn
+          --gcov-suspicious-hits-threshold 0
           --exclude ${CTEST_SOURCE_DIRECTORY}/builtins/.*
           --html-details ${CTEST_BINARY_DIRECTORY}/coverage/
           RESULT_VARIABLE GCOVR_RESULT ERROR_VARIABLE GCOVR_ERROR)
