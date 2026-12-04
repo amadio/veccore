@@ -129,7 +129,7 @@ if(COVERAGE)
     set(GCOV_EXECUTABLE "${CTEST_COVERAGE_COMMAND}")
     set(CTEST_COVERAGE_EXTRA_FLAGS "--hash-filenames")
   endif()
-  set(COVERAGE_FLAGS "--coverage -fprofile-update=atomic -DENABLE_COVERAGE")
+  set(COVERAGE_FLAGS "--coverage -fprofile-update=atomic")
   list(PREPEND CMAKE_C_FLAGS "${COVERAGE_FLAGS}")
   list(PREPEND CMAKE_CXX_FLAGS "${COVERAGE_FLAGS}")
 endif()
@@ -146,7 +146,6 @@ endif()
 if(SANITIZE)
   list(PREPEND CMAKE_C_FLAGS -fsanitize=${SANITIZE})
   list(PREPEND CMAKE_CXX_FLAGS -fsanitize=${SANITIZE})
-  set(ENV{LD_LIBRARY_PATH} ${CTEST_BINARY_DIRECTORY}/lib)
 
   if(NOT CMAKE_CXX_FLAGS MATCHES "-fno-omit-frame-pointer")
     list(APPEND CMAKE_C_FLAGS -fno-omit-frame-pointer)
@@ -158,7 +157,7 @@ if(SANITIZE)
 
   if(SANITIZE STREQUAL "address")
     set(CTEST_MEMORYCHECK_TYPE "AddressSanitizer")
-    set(OPTIONS detect_leaks=0 detect_odr_violation=1 verify_asan_link_order=0)
+    set(OPTIONS detect_leaks=0 detect_odr_violation=1)
     set(RUNTIME asan)
   elseif(SANITIZE STREQUAL "leak")
     set(CTEST_MEMORYCHECK_TYPE "LeakSanitizer")
@@ -166,9 +165,6 @@ if(SANITIZE)
   elseif(SANITIZE STREQUAL "memory")
     set(CTEST_MEMORYCHECK_TYPE "MemorySanitizer")
     set(RUNTIME msan)
-    # MemorySanitizer needs all the code of a process to be instrumented, and
-    # it has no shared runtime, thus Python cannot load the bindings
-    list(APPEND CMAKE_ARGS -DENABLE_PYTHON=OFF)
   elseif(SANITIZE STREQUAL "thread")
     set(CTEST_MEMORYCHECK_TYPE "ThreadSanitizer")
     set(RUNTIME tsan)
@@ -201,50 +197,6 @@ if(SANITIZE)
   # If available, use the leak suppressions also when running the address sanitizer
   if(SANITIZE STREQUAL "address" AND EXISTS "${CTEST_SOURCE_DIRECTORY}/.ctest/lsan.supp")
     set(ENV{LSAN_OPTIONS} "suppressions=${CTEST_SOURCE_DIRECTORY}/.ctest/lsan.supp")
-  endif()
-
-  if(RUNTIME MATCHES "^(asan|tsan|ubsan)$" OR
-     (RUNTIME STREQUAL "lsan" AND NOT COMPILER_ID MATCHES "Clang"))
-    if(CMAKE_HOST_APPLE)
-      execute_process(COMMAND ${COMPILER} -print-file-name=libclang_rt.${RUNTIME}_osx_dynamic.dylib
-        OUTPUT_VARIABLE FILE OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
-    elseif(COMPILER_ID MATCHES "Clang")
-      # The runtime is next to the builtins library, with the same suffix
-      execute_process(COMMAND ${COMPILER} -print-libgcc-file-name -rtlib=compiler-rt
-        OUTPUT_VARIABLE FILE OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
-      string(REPLACE ubsan ubsan_standalone LIBRARY ${RUNTIME})
-      string(REGEX REPLACE "builtins([^/]*)\\.a$" "${LIBRARY}\\1.so" FILE "${FILE}")
-    else()
-      execute_process(COMMAND ${COMPILER} -print-file-name=lib${RUNTIME}.so
-        OUTPUT_VARIABLE FILE OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
-    endif()
-
-    if(IS_ABSOLUTE "${FILE}" AND EXISTS "${FILE}")
-      get_filename_component(SANITIZER_RUNTIME "${FILE}" REALPATH)
-      message("Sanitizer runtime: ${SANITIZER_RUNTIME}")
-      if(CMAKE_HOST_APPLE)
-        # The programs of Apple Clang link the shared runtime. The python3 of
-        # Homebrew starts Python.app, and the runtime removes itself from
-        # DYLD_INSERT_LIBRARIES unless strip_env=0.
-        list(APPEND OPTIONS strip_env=0)
-        list(APPEND TEST_LAUNCHER
-          ${CMAKE_COMMAND} -E env DYLD_INSERT_LIBRARIES=${SANITIZER_RUNTIME})
-      else()
-        list(APPEND TEST_LAUNCHER ${CMAKE_COMMAND} -E env LD_PRELOAD=${SANITIZER_RUNTIME})
-      endif()
-      # Clang links a static runtime into programs, thus link all with the
-      # shared runtime, which the preload then does not load a second time
-      if(COMPILER_ID MATCHES "Clang" AND NOT CMAKE_HOST_APPLE)
-        get_filename_component(RUNTIME_DIR "${SANITIZER_RUNTIME}" DIRECTORY)
-        foreach(TYPE EXE MODULE SHARED)
-          list(PREPEND CMAKE_ARGS
-            "-DCMAKE_${TYPE}_LINKER_FLAGS=-shared-libsan -Wl,-rpath,${RUNTIME_DIR}")
-        endforeach()
-      endif()
-    else()
-      message(WARNING "Could not find the shared runtime of the sanitizer "
-                      "(${FILE}). The Python tests may fail.")
-    endif()
   endif()
 
   if(OPTIONS)
@@ -293,14 +245,6 @@ else()
 endif()
 
 set(CMAKE_ARGS -DTARGET_ISA=${TARGET_ISA} $ENV{CMAKE_ARGS} ${CMAKE_ARGS})
-
-# CMake gives the launcher to the tests of its programs. Escape the semicolons
-# of the list, else ctest_configure() splits it, after the expansion of
-# CMAKE_ARGS above, which removes the escapes.
-if(TEST_LAUNCHER)
-  string(REPLACE ";" "\\;" TEST_LAUNCHER "${TEST_LAUNCHER}")
-  list(PREPEND CMAKE_ARGS "-DCMAKE_TEST_LAUNCHER=${TEST_LAUNCHER}")
-endif()
 
 if(DEFINED ENV{GITHUB_ACTIONS})
   set(CTEST_SITE "GitHub Actions ($ENV{GITHUB_REPOSITORY_OWNER})")
