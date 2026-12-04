@@ -324,20 +324,6 @@ string(APPEND CTEST_BUILD_NAME " ${TARGET_ISA}")
 
 set(CMAKE_ARGS -DTARGET_ISA=${TARGET_ISA} $ENV{CMAKE_ARGS} ${CMAKE_ARGS})
 
-if(NOT DEFINED CTEST_SOURCE_DIRECTORY)
-  get_filename_component(CTEST_SOURCE_DIRECTORY "${CMAKE_CURRENT_LIST_DIR}" REALPATH)
-endif()
-
-if(NOT DEFINED CTEST_BINARY_DIRECTORY)
-  get_filename_component(CTEST_BINARY_DIRECTORY "build" REALPATH)
-endif()
-
-if(IS_DIRECTORY "${CTEST_BINARY_DIRECTORY}")
-  ctest_empty_binary_directory("${CTEST_BINARY_DIRECTORY}")
-endif()
-
-ctest_read_custom_files("${CTEST_SOURCE_DIRECTORY}")
-
 if(IS_DIRECTORY "${CTEST_BINARY_DIRECTORY}")
   ctest_empty_binary_directory("${CTEST_BINARY_DIRECTORY}")
 endif()
