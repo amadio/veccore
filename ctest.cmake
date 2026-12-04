@@ -105,11 +105,30 @@ endif()
 
 if(COVERAGE)
   string(APPEND CTEST_BUILD_NAME " [Coverage]")
-  find_program(CTEST_COVERAGE_COMMAND NAMES gcov)
-  if(NOT CTEST_COVERAGE_COMMAND)
-    message(FATAL_ERROR "Could not find gcov command")
+  if(COMPILER_ID MATCHES "Clang")
+    # The gcov of GCC cannot read the coverage data of Clang, thus use the
+    # llvm-cov of the same LLVM version as the compiler, as 'llvm-cov gcov'
+    get_filename_component(COMPILER_DIR "${COMPILER}" REALPATH)
+    get_filename_component(COMPILER_DIR "${COMPILER_DIR}" DIRECTORY)
+    find_program(CTEST_COVERAGE_COMMAND NAMES llvm-cov HINTS "${COMPILER_DIR}")
+    if(NOT CTEST_COVERAGE_COMMAND AND CMAKE_HOST_APPLE)
+      execute_process(COMMAND xcrun --find llvm-cov
+        OUTPUT_VARIABLE CTEST_COVERAGE_COMMAND
+        OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+    endif()
+    if(NOT CTEST_COVERAGE_COMMAND)
+      message(FATAL_ERROR "Could not find llvm-cov command")
+    endif()
+    set(GCOV_EXECUTABLE "${CTEST_COVERAGE_COMMAND} gcov")
+    set(CTEST_COVERAGE_EXTRA_FLAGS "gcov --hash-filenames")
+  else()
+    find_program(CTEST_COVERAGE_COMMAND NAMES gcov)
+    if(NOT CTEST_COVERAGE_COMMAND)
+      message(FATAL_ERROR "Could not find gcov command")
+    endif()
+    set(GCOV_EXECUTABLE "${CTEST_COVERAGE_COMMAND}")
+    set(CTEST_COVERAGE_EXTRA_FLAGS "--hash-filenames")
   endif()
-  set(CTEST_COVERAGE_EXTRA_FLAGS "--hash-filenames")
   set(COVERAGE_FLAGS "--coverage -fprofile-update=atomic -DENABLE_COVERAGE")
   list(PREPEND CMAKE_C_FLAGS "${COVERAGE_FLAGS}")
   list(PREPEND CMAKE_CXX_FLAGS "${COVERAGE_FLAGS}")
@@ -420,7 +439,7 @@ else()
     find_program(GCOVR NAMES gcovr)
     if(EXISTS ${GCOVR})
       execute_process(COMMAND
-        ${GCOVR} --gcov-executable ${CTEST_COVERAGE_COMMAND}
+        ${GCOVR} --gcov-executable ${GCOV_EXECUTABLE}
           -r ${CTEST_SOURCE_DIRECTORY} ${CTEST_BINARY_DIRECTORY}
           --gcov-ignore-parse-errors negative_hits.warn
           --gcov-suspicious-hits-threshold 0
@@ -431,7 +450,13 @@ else()
         message(SEND_ERROR "Failed to generate coverage report:\n${GCOVR_ERROR}")
       endif()
     endif()
-    ctest_coverage()
+    # CTest cannot parse all the output of llvm-cov, for example the line
+    # "Lines executed:-nan% of 0" for a file without code, and it then fails.
+    # The report of gcovr is correct, thus give only a warning.
+    ctest_coverage(CAPTURE_CMAKE_ERROR COVERAGE_ERROR)
+    if(COVERAGE_ERROR EQUAL -1)
+      message(WARNING "CTest could not process all the coverage data")
+    endif()
     endsection()
   endif()
 
