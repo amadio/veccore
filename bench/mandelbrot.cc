@@ -89,8 +89,14 @@ void mandelbrot_avx2(float xmin, float xmax, size_t nx,
                   _mm256_set1_ps(4.0f), _CMP_NGE_UQ);
             } while (k < max_iter && !_mm256_testz_ps(mask, mask));
 
+            alignas(32) float zrs[8], zis[8];
+            alignas(32) int kvs[8];
+            _mm256_store_ps(zrs, zr);
+            _mm256_store_ps(zis, zi);
+            _mm256_store_si256(reinterpret_cast<__m256i *>(kvs), kv);
+
             for (k = 0; k < 8; ++k)
-                image[ny*i + j + k] = smooth_value(((float*)&zr)[k], ((float*)&zi)[k], ((int*)&kv)[k]);
+                image[ny*i + j + k] = smooth_value(zrs[k], zis[k], kvs[k]);
         }
     }
 }
