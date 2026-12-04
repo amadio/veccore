@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.18...4.1 FATAL_ERROR)
+cmake_minimum_required(VERSION 3.22...4.3 FATAL_ERROR)
 
 set(ENV{LANG} "C")
 set(ENV{LC_ALL} "C")
