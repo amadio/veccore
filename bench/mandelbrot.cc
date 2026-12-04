@@ -2,13 +2,29 @@
 #include <cstdio>
 #include <cstdlib>
 #include <string>
+#include <type_traits>
+#include <vector>
 
 #include "timer.h"
 #include <VecCore/VecCore>
 
 using namespace vecCore;
 
+extern void write_png(const char *filename, unsigned char *data, size_t nx, size_t ny);
 extern void write_png(const char *filename, float *data, size_t nx, size_t ny);
+
+// The benchmark stores the escape count of each point in an unsigned char,
+// thus the time is mostly the time of the iterations. The option --smooth
+// stores the smooth iteration count in a float, for an image with a smooth
+// color gradient, but each point then also needs two logarithms.
+template<typename Pixel>
+constexpr bool kSmooth = std::is_same_v<Pixel, float>;
+
+template<typename Pixel>
+std::string png_name(const char *backend)
+{
+    return std::string(kSmooth<Pixel> ? "mandelbrot_smooth_" : "mandelbrot_") + backend + ".png";
+}
 
 // Normalized (smooth) iteration count. For an escaped point the fractional
 // part is recovered from how far |z| overshot the bailout radius, which turns
@@ -22,10 +38,10 @@ static inline float smooth_value(double zr, double zi, long n)
     return float(n + 1.0 - std::log2(0.5 * std::log(mag2)));
 }
 
-template<typename T>
+template<typename T, typename Pixel>
 void mandelbrot(T xmin, T xmax, size_t nx,
                 T ymin, T ymax, size_t ny,
-                size_t max_iter, float *image)
+                size_t max_iter, Pixel *image)
 {
     T dx = (xmax - xmin) / T(nx);
     T dy = (ymax - ymin) / T(ny);
@@ -43,15 +59,19 @@ void mandelbrot(T xmin, T xmax, size_t nx,
                 zi = y;
             } while (++k < max_iter && (zr*zr + zi*zi < T(4.0)));
 
-            image[ny*i + j] = smooth_value(zr, zi, k);
+            if constexpr (kSmooth<Pixel>)
+                image[ny*i + j] = smooth_value(zr, zi, k);
+            else
+                image[ny*i + j] = (unsigned char) k;
         }
     }
 }
 
 #ifdef __AVX2__
+template<typename Pixel>
 void mandelbrot_avx2(float xmin, float xmax, size_t nx,
                      float ymin, float ymax, size_t ny,
-                     size_t max_iter, float *image)
+                     size_t max_iter, Pixel *image)
 {
     __m256 dx  = _mm256_set1_ps((xmax - xmin) / float(nx));
     __m256 dy  = _mm256_set1_ps((ymax - ymin) / float(ny));
@@ -89,23 +109,29 @@ void mandelbrot_avx2(float xmin, float xmax, size_t nx,
                   _mm256_set1_ps(4.0f), _CMP_NGE_UQ);
             } while (k < max_iter && !_mm256_testz_ps(mask, mask));
 
-            alignas(32) float zrs[8], zis[8];
             alignas(32) int kvs[8];
-            _mm256_store_ps(zrs, zr);
-            _mm256_store_ps(zis, zi);
             _mm256_store_si256(reinterpret_cast<__m256i *>(kvs), kv);
 
-            for (k = 0; k < 8; ++k)
-                image[ny*i + j + k] = smooth_value(zrs[k], zis[k], kvs[k]);
+            if constexpr (kSmooth<Pixel>) {
+                alignas(32) float zrs[8], zis[8];
+                _mm256_store_ps(zrs, zr);
+                _mm256_store_ps(zis, zi);
+
+                for (k = 0; k < 8; ++k)
+                    image[ny*i + j + k] = smooth_value(zrs[k], zis[k], kvs[k]);
+            } else {
+                for (k = 0; k < 8; ++k)
+                    image[ny*i + j + k] = (unsigned char) kvs[k];
+            }
         }
     }
 }
 #endif
 
-template<typename T>
+template<typename T, typename Pixel>
 void mandelbrot_v(Scalar<T> xmin, Scalar<T> xmax, size_t nx,
                   Scalar<T> ymin, Scalar<T> ymax, size_t ny,
-                  Scalar<Index<T>> max_iter, float *image)
+                  Scalar<Index<T>> max_iter, Pixel *image)
 {
     T iota;
     for (size_t i = 0; i < VectorSize<T>(); ++i)
@@ -132,17 +158,21 @@ void mandelbrot_v(Scalar<T> xmin, Scalar<T> xmax, size_t nx,
                 m = zr*zr + zi*zi < T((Scalar<T>)4.0);
             } while (k < max_iter && !MaskEmpty(m));
 
-            for (size_t k = 0; k < VectorSize<T>(); ++k)
-                image[ny*i + j + k] = smooth_value(Get(zr, k), Get(zi, k), Get(kv, k));
+            for (size_t k = 0; k < VectorSize<T>(); ++k) {
+                if constexpr (kSmooth<Pixel>)
+                    image[ny*i + j + k] = smooth_value(Get(zr, k), Get(zi, k), Get(kv, k));
+                else
+                    image[ny*i + j + k] = (unsigned char) Get(kv, k);
+            }
         }
     }
 }
 
-template<typename T>
+template<typename T, typename Pixel>
 void bench_mandelbrot(T xmin, T xmax, size_t nx, T ymin, T ymax, size_t ny,
-                      int max_iter, float *image, const char *backend)
+                      int max_iter, Pixel *image, const char *backend)
 {
-    std::string filename = "mandelbrot_" + std::string(backend) + ".png";
+    std::string filename = png_name<Pixel>(backend);
     Timer<milliseconds> timer;
     mandelbrot<T>(xmin, xmax, nx, ymin, ymax, ny, max_iter, image);
     printf("%25s: %7.2lf ms\n", backend, timer.Elapsed());
@@ -150,12 +180,13 @@ void bench_mandelbrot(T xmin, T xmax, size_t nx, T ymin, T ymax, size_t ny,
 }
 
 #ifdef __AVX2__
+template<typename Pixel>
 void bench_mandelbrot_avx2(float xmin, float xmax, size_t nx,
                            float ymin, float ymax, size_t ny,
-                           int max_iter, float *image,
+                           int max_iter, Pixel *image,
                            const char *backend)
 {
-    std::string filename = "mandelbrot_" + std::string(backend) + ".png";
+    std::string filename = png_name<Pixel>(backend);
     Timer<milliseconds> timer;
     mandelbrot_avx2(xmin, xmax, nx, ymin, ymax, ny, max_iter, image);
     printf("%25s: %7.2lf ms\n", backend, timer.Elapsed());
@@ -163,25 +194,27 @@ void bench_mandelbrot_avx2(float xmin, float xmax, size_t nx,
 }
 #endif
 
-template<typename T>
+template<typename T, typename Pixel>
 void bench_mandelbrot_v(Scalar<T> xmin, Scalar<T> xmax, size_t nx,
                         Scalar<T> ymin, Scalar<T> ymax, size_t ny,
-                        int max_iter, float *image, const char *backend)
+                        int max_iter, Pixel *image, const char *backend)
 {
-    std::string filename = "mandelbrot_" + std::string(backend) + ".png";
+    std::string filename = png_name<Pixel>(backend);
     Timer<milliseconds> timer;
     mandelbrot_v<T>(xmin, xmax, nx, ymin, ymax, ny, max_iter, image);
     printf("%25s: %7.2lf ms\n", backend, timer.Elapsed());
     write_png(filename.c_str(), image, nx, ny);
 }
 
-int main()
+template<typename Pixel>
+void bench_all()
 {
     double xmin = -2.1, xmax = 1.1;
     double ymin = -1.35, ymax = 1.35;
 
     size_t nx = 1024, ny = 864, max_iter = 500;
-    float *image = new float[nx*ny];
+    std::vector<Pixel> pixels(nx*ny);
+    Pixel *image = pixels.data();
 
     /* single precision */
 
@@ -250,7 +283,18 @@ int main()
     bench_mandelbrot_v<backend::SIMDVector<8>::Double_v>(xmin, xmax, nx, ymin, ymax, ny,
                                                    max_iter, image, "std_simd_vector8_double");
 #endif
+}
 
-    delete[] image;
+int main(int argc, char **argv)
+{
+    if (argc == 1) {
+        bench_all<unsigned char>();
+    } else if (argc == 2 && std::string(argv[1]) == "--smooth") {
+        bench_all<float>();
+    } else {
+        fprintf(stderr, "Usage: %s [--smooth]\n", argv[0]);
+        return 1;
+    }
+
     return 0;
 }
