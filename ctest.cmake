@@ -253,7 +253,13 @@ string(JOIN " " CMAKE_CXX_FLAGS ${CMAKE_CXX_FLAGS})
 list(PREPEND CMAKE_ARGS -DCMAKE_C_FLAGS=${CMAKE_C_FLAGS})
 list(PREPEND CMAKE_ARGS -DCMAKE_CXX_FLAGS=${CMAKE_CXX_FLAGS})
 
-set(CMAKE_ARGS $ENV{CMAKE_ARGS} ${CMAKE_ARGS})
+if(DEFINED CTEST_SCRIPT_ARG)
+  set(TARGET_ISA ${CTEST_SCRIPT_ARG})
+else()
+  set(TARGET_ISA Native)
+endif()
+
+set(CMAKE_ARGS -DTARGET_ISA=${TARGET_ISA} $ENV{CMAKE_ARGS} ${CMAKE_ARGS})
 
 # CMake gives the launcher to the tests of its programs. Escape the semicolons
 # of the list, else ctest_configure() splits it, after the expansion of
@@ -314,15 +320,7 @@ if(NOT DEFINED GROUP)
   set(GROUP ${MODEL})
 endif()
 
-if(DEFINED CTEST_SCRIPT_ARG)
-  set(TARGET_ISA ${CTEST_SCRIPT_ARG})
-else()
-  set(TARGET_ISA Native)
-endif()
-
 string(APPEND CTEST_BUILD_NAME " ${TARGET_ISA}")
-
-set(CMAKE_ARGS -DTARGET_ISA=${TARGET_ISA} $ENV{CMAKE_ARGS} ${CMAKE_ARGS})
 
 if(IS_DIRECTORY "${CTEST_BINARY_DIRECTORY}")
   ctest_empty_binary_directory("${CTEST_BINARY_DIRECTORY}")
